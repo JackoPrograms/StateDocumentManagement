@@ -1,0 +1,2 @@
+{"precision": 0.9, "recall": 0.85, "mttd_sec": 45, "time_to_triage_sec": 30, "mttr_sec": 120}
+{"precision": 0.88, "recall": 0.9, "mttd_sec": 50, "time_to_triage_sec": 25, "mttr_sec": 100}

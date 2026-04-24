@@ -1,0 +1,226 @@
+# OPTIONAL: local stack without Kubernetes. For methodology-compliant deployment use Kubernetes (see README.md and scripts/deploy-k8s.*).
+services:
+  api-gateway:
+    build: .
+    command: uvicorn gateway.main:app --host 0.0.0.0 --port 8000
+    environment:
+      AUTH_URL: http://auth-service:8001
+      DOC_URL: http://doc-service:8002
+      ENABLE_OTEL: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+    ports:
+      - "8000:8000"
+    depends_on:
+      - auth-service
+      - doc-service
+      - jaeger
+
+  auth-service:
+    build: .
+    command: uvicorn services.auth_service:app --host 0.0.0.0 --port 8001
+    environment:
+      JWT_SECRET: dev-secret
+      ENABLE_OTEL: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+    ports:
+      - "8001:8001"
+    depends_on:
+      - jaeger
+
+  doc-service:
+    build: .
+    command: uvicorn services.doc_service:app --host 0.0.0.0 --port 8002
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+psycopg2://docuser:docpass@postgres:5432/docdb
+      DOC_FILES_DIR: /data/files
+      DOC_SERVICE_REPLICAS: "2"
+      CELERY_EXPORTER_URL: http://celery-exporter:9808/metrics
+      ENABLE_OTEL: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+    ports:
+      - "8002:8002"
+    volumes:
+      - docdata:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      celery-exporter:
+        condition: service_started
+      jaeger:
+        condition: service_started
+
+  celery-worker:
+    build: .
+    command: celery -A celery_app worker -Q doc:processing,doc:processed -l info --concurrency=2
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+psycopg2://docuser:docpass@postgres:5432/docdb
+      DOC_URL: http://doc-service:8002
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      doc-service:
+        condition: service_started
+
+  celery-exporter:
+    image: danihodovic/celery-exporter:latest
+    command: --broker-url=redis://redis:6379/0 --listen-address=0.0.0.0:9808
+    ports:
+      - "9808:9808"
+    depends_on:
+      - redis
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:latest
+    environment:
+      DATA_SOURCE_NAME: postgresql://docuser:docpass@postgres:5432/docdb?sslmode=disable
+    ports:
+      - "9187:9187"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.50.0
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    depends_on:
+      - doc-service
+      - auth-service
+      - api-gateway
+      - celery-exporter
+      - postgres-exporter
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.54
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "14268:14268"
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+
+  notification-service:
+    build: .
+    command: uvicorn services.notification_service:app --host 0.0.0.0 --port 8003
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      ENABLE_OTEL: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+    ports:
+      - "8003:8003"
+    depends_on:
+      - redis
+      - jaeger
+
+  external-adapter:
+    build: .
+    command: uvicorn services.external_adapter:app --host 0.0.0.0 --port 8004
+    environment:
+      ENABLE_OTEL: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+    ports:
+      - "8004:8004"
+    depends_on:
+      - jaeger
+
+  report-service:
+    build: .
+    command: uvicorn services.report_service:app --host 0.0.0.0 --port 8005
+    environment:
+      ENABLE_OTEL: "1"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+    ports:
+      - "8005:8005"
+    depends_on:
+      - jaeger
+
+  immunity-engine:
+    build: .
+    command: python -m immunity.engine
+    environment:
+      DOC_URL: http://doc-service:8002
+      IMMUNITY_POLL_SECONDS: "30"
+      QDRANT_URL: http://qdrant:6333
+      REDIS_URL: redis://redis:6379/0
+      PROMETHEUS_URL: http://prometheus:9090
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      JAEGER_QUERY_URL: http://jaeger:16686
+      USE_PROMETHEUS: "1"
+      FALLBACK_METRICS_SNAPSHOT: "1"
+      EXECUTE_K8S_REACTION: "0"
+    depends_on:
+      - doc-service
+      - qdrant
+      - prometheus
+      - elasticsearch
+      - jaeger
+
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: docuser
+      POSTGRES_PASSWORD: docpass
+      POSTGRES_DB: docdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docuser -d docdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: minio123
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrantdata:/qdrant/storage
+
+volumes:
+  pgdata:
+  miniodata:
+  qdrantdata:
+  docdata:
+  esdata:

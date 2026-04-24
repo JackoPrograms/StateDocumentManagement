@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gosdoc-config
+  namespace: docs
+data:
+  REDIS_URL: "redis://redis:6379/0"
+  DATABASE_URL: "postgresql+psycopg2://docuser:docpass@postgres:5432/docdb"
+  DOC_FILES_DIR: "/data/files"
+  DOC_SERVICE_REPLICAS: "2"
+  QDRANT_URL: "http://qdrant:6333"
+  CELERY_EXPORTER_URL: "http://celery-exporter:9808/metrics"
+  PROMETHEUS_URL: "http://prometheus:9090"
+  ELASTICSEARCH_URL: "http://elasticsearch:9200"
+  JAEGER_QUERY_URL: "http://jaeger:16686"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+  IMMUNITY_NAMESPACE: "docs"
+  EMBEDDING_MODEL: "paraphrase-multilingual-MiniLM-L12-v2"
+  EXECUTE_K8S_REACTION: "1"
+  USE_PROMETHEUS: "1"
+  FALLBACK_METRICS_SNAPSHOT: "1"
